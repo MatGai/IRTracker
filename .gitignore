@@ -1,0 +1,27 @@
+CMakeLists.txt.user
+CMakeCache.txt
+CMakeFiles
+CMakeScripts
+Testing
+Makefile
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps
+CMakeUserPresets.json
+
+# Visual Studio
+.vs/
+*.user
+
+# CMake and Ninja build output
+/out/
+/build/
+/build-*/
+
+# Local CMake configuration
+CMakeUserPresets.json
+
+# vcpkg installed dependencies
+/vcpkg_installed/
