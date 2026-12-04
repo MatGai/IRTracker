@@ -11,6 +11,16 @@ namespace
 {
 	using namespace Microsoft::WRL;
 
+#define RETURN_IF_FAILED( result )  \
+	do                              \
+	{								\
+		HRESULT __R = (result);     \
+		if( FAILED( (__R) ) )		\
+		{							\
+			return (__R);			\
+		}							\
+	} while (false);                \
+
 	constexpr uint8_t BACK_BUFFER_COUNT = 3;
 
 	struct Render
@@ -18,7 +28,7 @@ namespace
 		// d3d12 objects
 		ComPtr<ID3D12Device2>	          device;									// d3d12 device for objects and resources
 		ComPtr<ID3D12CommandQueue>        command_queue;							// queue for sending stuff to GPU
-		ComPtr<IDXGISwapChain4>	          swapchain;								// presentes rendered frame to window
+		ComPtr<IDXGISwapChain4>	          swap_chain;								// presentes rendered frame to window
 		ComPtr<ID3D12Resource>	          backbuffers[ BACK_BUFFER_COUNT ];			// tracks backbuffer resource states like textures
 		ComPtr<ID3D12GraphicsCommandList> commandlist;								// tracks GPU commands in a !!SINGLE THREAD!! on the CPU
 		ComPtr<ID3D12CommandAllocator>    command_allocator[ BACK_BUFFER_COUNT ];	// backing memory for GPU commands for command list 
@@ -32,10 +42,18 @@ namespace
 		uint64_t		    frame_fence_values[ BACK_BUFFER_COUNT ];	// used to keep track of fence values that where used to signal command queue
 		HANDLE				fence_event;								// used to check if fence has not reached specified value where cpu will then stall
 
+		// window stuff
+		uint32_t viewport_width;
+		uint32_t viewport_height;
+		RECT     window_bounds;
+		HWND     window_handle;
+
 		bool vsync			   = true;  // wether present should wait for next verticle refresh  
 		bool tearing_supported = false; // for g-sync
+		bool use_warp_device   = false; // software adapter when no present GPU
 		bool fullscreen		   = false;
-		
+
+
 	};
 
 	Render g_render { };
@@ -93,6 +111,8 @@ namespace
 				DXGI_ADAPTER_DESC1 adapater_description;
 				adapter->GetDesc1( &adapater_description );
 
+				std::wcout << adapater_description.Description << std::endl;
+
 				//
 				// get the current adapter description and make sure it is not a software adapter, 
 				// meaning it is probably warp. We want actual hardware! 
@@ -125,6 +145,25 @@ namespace
 		// 
 		//
 		*base_adapter = adapter.Detach();
+	}
+
+	void
+	SetWindowTopMostZ(
+		_In_ bool set_top_most
+	)
+	{
+		RECT rect;
+		GetWindowRect( g_render.window_handle, &rect );
+
+		SetWindowPos(
+			g_render.window_handle,
+			(set_top_most) ? HWND_TOPMOST : HWND_NOTOPMOST,
+			rect.left,
+			rect.top,
+			rect.right - rect.left,
+			rect.bottom - rect.top,
+			SWP_FRAMECHANGED | SWP_NOACTIVATE
+		);
 	}
 }
 
@@ -193,6 +232,7 @@ CreateMainWindow(
 	int32_t screen_width  = GetSystemMetrics(SM_CXSCREEN);
 	int32_t screen_height = GetSystemMetrics(SM_CYSCREEN);
 
+
 	int32_t window_width   = std::min<int32_t>( screen_width,  width );
 	int32_t window_height  = std::min<int32_t>( screen_height, height );
 
@@ -240,6 +280,14 @@ CreateMainWindow(
 	);
 	// );
 
+	RECT client{ };
+	if ( GetClientRect( hwnd, &client ) )
+	{
+		g_render.viewport_width  = static_cast<uint32_t>(client.right - client.left);
+		g_render.viewport_height = static_cast<uint32_t>(client.bottom - client.top);
+	}
+	g_render.window_handle = hwnd;
+
 	return hwnd;
 }
 
@@ -265,16 +313,15 @@ InitialiseRenderingDependencies(
 #endif // !_DEBUG
 
 	//
-	// Before we query for adapters, DXGI factory must be creates. 
+	// Before we query for adapters, DXGI factory must be created.
 	// DXGI_CREATE_FACTORY_DEBUG enables errors during device creation.
 	//
 
-	ComPtr<IDXGIFactory4> factory; 
-	result = CreateDXGIFactory2( dxgi_factory_flags, IID_PPV_ARGS( &factory ) );
-	if( FAILED(result) )
-	{
-		return result;
-	}
+	ComPtr<IDXGIFactory6> factory; 
+	RETURN_IF_FAILED(CreateDXGIFactory2(dxgi_factory_flags, IID_PPV_ARGS(&factory)));
+	//
+	// TODO: query warp adapters
+	//
 
 	{
 		ComPtr<IDXGIAdapter1> hardware_adapter;
@@ -291,13 +338,106 @@ InitialiseRenderingDependencies(
 		}
 	}
 
-	// 
-	// TODO: init command queue
-	//
+#ifdef _DEBUG
+	{
+		ComPtr<ID3D12InfoQueue> info_queue;
+		if (SUCCEEDED(g_render.device.As(&info_queue)))
+		{
+			// for DX12 debugging!
+			info_queue->SetBreakOnSeverity( D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE );
+			info_queue->SetBreakOnSeverity( D3D12_MESSAGE_SEVERITY_ERROR,      TRUE );
+			info_queue->SetBreakOnSeverity( D3D12_MESSAGE_SEVERITY_WARNING,    TRUE );
+		}
+
+		// fitler out any debug messages that would just be annoying
+
+		// Suppress whole categories of messages
+		//D3D12_MESSAGE_CATEGORY categories[] = {};
+
+		// Suppress messages based on their severity level
+		D3D12_MESSAGE_SEVERITY severities[] =
+		{
+			//suppress information messages
+			D3D12_MESSAGE_SEVERITY_INFO
+		};
+
+		// Suppress invididual messages based on their ids
+		D3D12_MESSAGE_ID deny_ids[] =
+		{
+			D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE, //suppress message of unoptimised clear colour
+			D3D12_MESSAGE_ID_MAP_INVALID_NULLRANGE,	// supress when a frame is captured by a debugger
+			D3D12_MESSAGE_ID_UNMAP_INVALID_NULLRANGE // supress when a frame is captured by a debugger
+		};
+
+		D3D12_INFO_QUEUE_FILTER filter  = {};
+		//filter.DenyList.NumCategories = _countof( categories );
+		//filter.DenyList.pCategoryList = categories;
+		filter.DenyList.NumSeverities   = _countof(severities);
+		filter.DenyList.pSeverityList   = severities;
+		filter.DenyList.NumIDs		    = _countof(deny_ids);
+		filter.DenyList.pIDList         = deny_ids;
+
+		RETURN_IF_FAILED( info_queue->PushStorageFilter(&filter) );
+	}
+#endif // !_DEBUG
+
+	D3D12_COMMAND_QUEUE_DESC queue_description = { };
+	queue_description.Type	   = D3D12_COMMAND_LIST_TYPE_DIRECT;
+	queue_description.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+	queue_description.Flags    = D3D12_COMMAND_QUEUE_FLAG_NONE;
+	queue_description.NodeMask = 0;
+
+	RETURN_IF_FAILED( g_render.device->CreateCommandQueue( &queue_description, IID_PPV_ARGS( &g_render.command_queue ) ) );
+
+	DXGI_SWAP_CHAIN_DESC1 swap_chain_description = { };
+
+	swap_chain_description.Width  = g_render.viewport_width;
+	swap_chain_description.Height = g_render.viewport_height;
+	swap_chain_description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	swap_chain_description.Stereo = false;						// for seperate left/right eye views. I think this is for VR. 
+	swap_chain_description.SampleDesc = { 1, 0 };				// multi-sample... not supported on flip-model;
+	swap_chain_description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+	swap_chain_description.BufferCount = BACK_BUFFER_COUNT;
+	swap_chain_description.Scaling = DXGI_SCALING_STRETCH;
+	swap_chain_description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	swap_chain_description.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
 
 	//
-	// TODO: init swap chain
+	// TODO: check for tearing support, it is recommened to always have it enabled on supported systems. 
 	//
+	swap_chain_description.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+
+	ComPtr<IDXGISwapChain1> swap_chain;
+
+	//
+	// DXGI does not allow swap chain to traget a window which as fullscreen styles (no boarder + topmost)
+	// so remove topmost for creating the swapchain
+	//
+	bool prev_is_fullscreen = g_render.fullscreen;
+	if ( prev_is_fullscreen )
+	{
+		SetWindowTopMostZ( false );
+	}
+
+	RETURN_IF_FAILED(factory->CreateSwapChainForHwnd(
+		g_render.command_queue.Get(),
+		g_render.window_handle,
+		&swap_chain_description,
+		nullptr,
+		nullptr,
+		&swap_chain
+	));
+
+	if ( prev_is_fullscreen )
+	{
+		SetWindowTopMostZ( true );
+	}
+
+	//
+	// With tearing spport we must handle alt+enter rather than letting DXGI do it.
+	//
+	RETURN_IF_FAILED( factory->MakeWindowAssociation( g_render.window_handle, DXGI_MWA_NO_ALT_ENTER ) );
+	RETURN_IF_FAILED( swap_chain.As( &g_render.swap_chain ) );
 
 	//
 	// TODO: init descriptor heaps
