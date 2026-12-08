@@ -14,13 +14,16 @@ namespace
 #define RETURN_IF_FAILED( result )  \
 	do                              \
 	{								\
-		HRESULT __R = (result);     \
-		if( FAILED( (__R) ) )		\
+		HRESULT hr__ = (result);    \
+		if( FAILED( (hr__) ) )		\
 		{							\
-			return (__R);			\
+			return (hr__);			\
 		}							\
-	} while (false);                \
+	} while (false)                 
 
+	// for now have same number of frames that will be queued to gpu aswell as backbuffers in the swap chain
+	// this is good enough most of the time, but certain cases may want more frames to be queues than back buffers. 
+	// this needs to be balanced, as too many frames being queued can increase latency
 	constexpr uint8_t BACK_BUFFER_COUNT = 3;
 
 	struct Render
@@ -297,7 +300,7 @@ InitialiseRenderingDependencies(
 	void 
 )
 {
-	HRESULT result = S_OK;
+	HRESULT  result = S_OK;
 	uint32_t dxgi_factory_flags = 0;
 
 #ifdef _DEBUG 
@@ -420,7 +423,7 @@ InitialiseRenderingDependencies(
 	}
 
 	RETURN_IF_FAILED(factory->CreateSwapChainForHwnd(
-		g_render.command_queue.Get(),
+		g_render.command_queue.Get(), // need a queue for swap chain to force a flush
 		g_render.window_handle,
 		&swap_chain_description,
 		nullptr,
@@ -439,13 +442,26 @@ InitialiseRenderingDependencies(
 	RETURN_IF_FAILED( factory->MakeWindowAssociation( g_render.window_handle, DXGI_MWA_NO_ALT_ENTER ) );
 	RETURN_IF_FAILED( swap_chain.As( &g_render.swap_chain ) );
 
-	//
-	// TODO: init descriptor heaps
-	//
+	{
+		D3D12_DESCRIPTOR_HEAP_DESC heap_descriptor = {  };
+		heap_descriptor.NumDescriptors = BACK_BUFFER_COUNT; // see desc of BACK_BUFFER_COUNT
+		heap_descriptor.Type  = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+		heap_descriptor.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+		RETURN_IF_FAILED( g_render.device->CreateDescriptorHeap( &heap_descriptor, IID_PPV_ARGS( &g_render.rtv_descriptor_heap ) ) ); 
+		g_render.rtv_descriptor_size = g_render.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); // RTV heap sizes vary between gpus
+	}
 
-	//
-	// TODO: init frame resources
-	//
+	{
+		D3D12_CPU_DESCRIPTOR_HANDLE handle = g_render.rtv_descriptor_heap->GetCPUDescriptorHandleForHeapStart();
+		for ( size_t index = 0; index < BACK_BUFFER_COUNT; index++ )
+		{
+			RETURN_IF_FAILED( g_render.swap_chain->GetBuffer( index, IID_PPV_ARGS( &g_render.backbuffers[index] ) ) );
+			g_render.device->CreateRenderTargetView( g_render.backbuffers[index].Get( ), nullptr, handle );		
+			handle.ptr += g_render.rtv_descriptor_size; // ofset into next descriptor handle by its size
+
+			RETURN_IF_FAILED( g_render.device->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS( &g_render.command_allocator[index] ) ) ); 
+		}
+	}
 
 	return result;
 }
