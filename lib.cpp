@@ -463,5 +463,34 @@ InitialiseRenderingDependencies(
 		}
 	}
 
-	return result;
+	g_render.current_back_buffer_index = g_render.swap_chain->GetCurrentBackBufferIndex();
+
+	{
+		RETURN_IF_FAILED(
+			g_render.device->CreateCommandList(
+				0,
+				D3D12_COMMAND_LIST_TYPE_DIRECT,
+				g_render.command_allocator[g_render.current_back_buffer_index].Get(),
+				nullptr,
+				IID_PPV_ARGS(&g_render.commandlist)
+			)
+		);
+
+		// close whilst not presenting
+		RETURN_IF_FAILED( g_render.commandlist->Close() );
+	}
+
+	{
+		RETURN_IF_FAILED( g_render.device->CreateFence( 0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_render.fence) ) );
+
+		g_render.fence_value = 0;
+ 		g_render.fence_event = CreateEventW( nullptr, FALSE, FALSE, nullptr );
+
+		if (!g_render.fence_event)
+		{
+			return HRESULT_FROM_WIN32(GetLastError());
+		}
+	}
+
+	return S_OK;
 }
