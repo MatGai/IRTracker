@@ -1,4 +1,4 @@
-﻿#include "lib.h"
+﻿#include "dx12lib.h"
 
 //
 // TODO: cleanup main function
@@ -16,7 +16,7 @@ main(
 	// 
 	SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-	HMODULE hInstance = GetModuleHandle(nullptr);
+	HMODULE hInstance = 
 
 	ATOM r = RegisterWindowClass(hInstance,  L"hi");
     if (FAILED(r))

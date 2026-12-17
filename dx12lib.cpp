@@ -1,6 +1,8 @@
-#include "lib.h"
+#include "dx12lib.h"
 
 #include <algorithm>
+#include <array>
+#include <optional>
 
 //
 // https://www.open-std.org/jtc1/sc22/wg21/docs/cwg_defects.html#1012
@@ -24,20 +26,15 @@ namespace
 	// for now have same number of frames that will be queued to gpu aswell as backbuffers in the swap chain
 	// this is good enough most of the time, but certain cases may want more frames to be queues than back buffers. 
 	// this needs to be balanced, as too many frames being queued can increase latency
-	constexpr uint8_t BACK_BUFFER_COUNT = 3;
+	constexpr size_t BACK_BUFFER_COUNT = 3;
+	constexpr size_t MAX_WINDOW_COUNT  = 8;
 
 	struct Render
 	{
 		// d3d12 objects
-		ComPtr<ID3D12Device2>	          device;									// d3d12 device for objects and resources
 		ComPtr<ID3D12CommandQueue>        command_queue;							// queue for sending stuff to GPU
-		ComPtr<IDXGISwapChain4>	          swap_chain;								// presentes rendered frame to window
-		ComPtr<ID3D12Resource>	          backbuffers[ BACK_BUFFER_COUNT ];			// tracks backbuffer resource states like textures
 		ComPtr<ID3D12GraphicsCommandList> commandlist;								// tracks GPU commands in a !!SINGLE THREAD!! on the CPU
 		ComPtr<ID3D12CommandAllocator>    command_allocator[ BACK_BUFFER_COUNT ];	// backing memory for GPU commands for command list 
-		ComPtr<ID3D12DescriptorHeap>	  rtv_descriptor_heap;						// where rtv textures are stored ( rtv used to clear back buffer of render and render geometry )
-		uint32_t						  rtv_descriptor_size;						// size of descriptor depends on manufacturor ( AMD, Intel, NVidea ) so needs to be offset in correct context
-		uint32_t						  current_back_buffer_index;				// stores index of current back buffer ?simple?
 
 		// GPU sync stuff
 		ComPtr<ID3D12Fence> fence;										// stores fence object
@@ -45,33 +42,79 @@ namespace
 		uint64_t		    frame_fence_values[ BACK_BUFFER_COUNT ];	// used to keep track of fence values that where used to signal command queue
 		HANDLE				fence_event;								// used to check if fence has not reached specified value where cpu will then stall
 
+		bool use_warp_device   = false; // software adapter when no present GPU
+	};
+
+	// 
+	struct CommandQueue
+	{
+
+	};
+
+	struct Window
+	{
 		// window stuff
 		uint32_t viewport_width;
 		uint32_t viewport_height;
 		RECT     window_bounds;
-		HWND     window_handle;
+		HWND     handle;
 
-		bool vsync			   = true;  // wether present should wait for next verticle refresh  
+
+		bool vsync             = true;  // wether present should wait for next verticle refresh  
 		bool tearing_supported = false; // for g-sync
-		bool use_warp_device   = false; // software adapter when no present GPU
-		bool fullscreen		   = false;
+		bool fullscreen        = false;
 
+		ComPtr<IDXGISwapChain4>		  swap_chain;						 // presentes rendered frame to window
+		ComPtr<ID3D12Resource>		  backbuffers[BACK_BUFFER_COUNT];	 // tracks backbuffer resource states like textures
+		ComPtr<ID3D12DescriptorHeap>  rtv_descriptor_heap;				 // where rtv textures are stored ( rtv used to clear back buffer of render and render geometry )
+		uint32_t					  rtv_descriptor_size;				 // size of descriptor depends on manufacturor ( AMD, Intel, NVidea ) so needs to be offset in correct context
+		uint32_t					  current_back_buffer_index;		 // stores index of current back buffer ?simple?
 
 	};
 
+	struct App
+	{
+		HINSTANCE app_instance;
+
+		std::array<std::optional<Window>, MAX_WINDOW_COUNT> windows;
+
+		ComPtr<ID3D12Device2> device; // global d3d12 device for objects and resources
+	};
+
 	Render g_render { };
+	App	   g_app	{ };
 
 	LRESULT
 	CALLBACK
 	WndProc(
-		HWND window,
+		HWND handle,
 		UINT message, // https://learn.microsoft.com/en-us/windows/win32/winmsg/about-messages-and-message-queues#system-defined-messages
 		WPARAM wparamter,
 		LPARAM lparamter
-	)
+	) noexcept
 	{
+		//
+		// TODO: better manage window not being initialised, currently relying on WM_NCCREATE to always work
+		//
+		Window* window = reinterpret_cast<Window*>( GetWindowLongPtrW( handle, GWLP_USERDATA ) );
 		switch (message)
 		{
+			case WM_NCCREATE: 
+			{ // message first sent on window creation, lparam holds CREATESTRUCTW, which holds our window ptr...
+				CREATESTRUCTW* create = reinterpret_cast<CREATESTRUCTW*>(lparamter);
+			    window = static_cast<Window*>(create->lpCreateParams);
+				window->handle = handle;
+
+				SetWindowLongPtrW(handle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
+
+				return 1;
+			}
+			case WM_SIZE: 
+			{
+				window->viewport_width = LOWORD(lparamter);
+				window->viewport_height = HIWORD(lparamter);
+				return 0;
+			}
 			case WM_DESTROY:
 			{
 				PostQuitMessage(0);
@@ -79,11 +122,11 @@ namespace
 			}
 			default:
 			{
-				return DefWindowProc(window, message, wparamter, lparamter);
+				return DefWindowProc(handle, message, wparamter, lparamter);
 			}
 		}
 
-		return 0;
+		return DefWindowProc(handle, message, wparamter, lparamter);
 	}
 
 	void 
@@ -168,20 +211,47 @@ namespace
 			SWP_FRAMECHANGED | SWP_NOACTIVATE
 		);
 	}
+
+	[[nodiscard]]
+	Window* FindWindowSpace(
+		void
+	) noexcept
+	{
+		for( std::optional<Window>& window : g_app.windows )
+		{
+			if( !window.has_value( ) )
+			{
+				return &window.emplace( );
+			}
+		}
+		return nullptr;
+	}
 }
 
+
 [[nodiscard]]
-ATOM 
-RegisterWindowClass(
-	_In_ HINSTANCE instance,
-	_In_ const wchar_t* window_class
+HWND
+CreateRenderWindow(
+	_In_ const wchar_t* window_name,
+	_In_ uint32_t	    window_width,
+	_In_ uint32_t       window_height,
+	_In_opt_ bool		vsycn = false
 )
 {
-	if (!window_class)
+	Window* window = FindWindowSpace();
+	if( window == nullptr )
+	{
+		SetLastError(ERROR_NO_SYSTEM_RESOURCES);
+		return nullptr;
+	}
+
+	if (!window_name)
 	{
 		SetLastError(ERROR_INVALID_PARAMETER);
-		return 0;
+		return nullptr;
 	}
+
+	GetModuleHandle(nullptr);
 
 	//typedef struct tagWNDCLASSEXW {
 	//	UINT        cbSize;
@@ -198,7 +268,7 @@ RegisterWindowClass(
 	//	HICON       hIconSm;
 	//} WNDCLASSEXW, * PWNDCLASSEXW;
 
-	WNDCLASSEXW window{ };
+	WNDCLASSEXW window{};
 
 	window.cbSize = sizeof(WNDCLASSEXW);
 	window.style = CS_HREDRAW | CS_VREDRAW;						  // redraw on height/width change https://learn.microsoft.com/en-us/windows/win32/winmsg/window-class-styles
@@ -214,30 +284,20 @@ RegisterWindowClass(
 	window.hIconSm = LoadIcon(instance, NULL);					  // same issue as hIcon, this is for icon name
 
 	return RegisterClassExW(&window);
-}
 
-HWND
-CreateMainWindow(
-	_In_ const wchar_t*  class_name,
-	_In_ HINSTANCE		 hinst,
-	_In_ const wchar_t*  window_title,
-	_In_ uint32_t		 width,
-	_In_ uint32_t		 height
-)
-{
-	if ( !class_name || !window_title )
+	if (!class_name || !window_title)
 	{
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return nullptr;
 	}
 
 	// gets height and width of display monitor
-	int32_t screen_width  = GetSystemMetrics(SM_CXSCREEN);
+	int32_t screen_width = GetSystemMetrics(SM_CXSCREEN);
 	int32_t screen_height = GetSystemMetrics(SM_CYSCREEN);
 
 
-	int32_t window_width   = std::min<int32_t>( screen_width,  width );
-	int32_t window_height  = std::min<int32_t>( screen_height, height );
+	int32_t window_width = std::min<int32_t>(screen_width, width);
+	int32_t window_height = std::min<int32_t>(screen_height, height);
 
 	RECT window = {
 		0,
@@ -253,14 +313,14 @@ CreateMainWindow(
 			WS_OVERLAPPEDWINDOW,
 			FALSE,
 			0,
-			GetDpiForSystem() 
+			GetDpiForSystem()
 		)
-	   )
+		)
 	{
 		return nullptr;
 	}
 
-	window_width  = window.right - window.left;
+	window_width = window.right - window.left;
 	window_height = window.bottom - window.top;
 
 	int32_t windowx = std::max<int32_t>(0, (screen_width - window_width) / 2);
@@ -283,17 +343,16 @@ CreateMainWindow(
 	);
 	// );
 
-	RECT client{ };
-	if ( GetClientRect( hwnd, &client ) )
+	RECT client{};
+	if (GetClientRect(hwnd, &client))
 	{
-		g_render.viewport_width  = static_cast<uint32_t>(client.right - client.left);
+		g_render.viewport_width = static_cast<uint32_t>(client.right - client.left);
 		g_render.viewport_height = static_cast<uint32_t>(client.bottom - client.top);
 	}
 	g_render.window_handle = hwnd;
 
 	return hwnd;
 }
-
 [[nodiscard]]
 HRESULT
 InitialiseRenderingDependencies( 
@@ -465,6 +524,16 @@ InitialiseRenderingDependencies(
 
 	g_render.current_back_buffer_index = g_render.swap_chain->GetCurrentBackBufferIndex();
 
+	return S_OK;
+}
+
+[[nodiscard]]
+HRESULT
+InitialiseRenderingAssets(
+	void
+)
+{
+
 	{
 		RETURN_IF_FAILED(
 			g_render.device->CreateCommandList(
@@ -477,20 +546,18 @@ InitialiseRenderingDependencies(
 		);
 
 		// close whilst not presenting
-		RETURN_IF_FAILED( g_render.commandlist->Close() );
+		RETURN_IF_FAILED(g_render.commandlist->Close());
 	}
 
 	{
-		RETURN_IF_FAILED( g_render.device->CreateFence( 0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_render.fence) ) );
+		RETURN_IF_FAILED(g_render.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_render.fence)));
 
 		g_render.fence_value = 0;
- 		g_render.fence_event = CreateEventW( nullptr, FALSE, FALSE, nullptr );
+		g_render.fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
 		if (!g_render.fence_event)
 		{
 			return HRESULT_FROM_WIN32(GetLastError());
 		}
 	}
-
-	return S_OK;
 }
