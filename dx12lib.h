@@ -35,8 +35,8 @@ CreateRenderWindow(
 */
 [[nodiscard]]
 HRESULT
-InitialiseRenderingDependencies( 
-	void 
+InitialiseRenderingDependencies(
+	HWND window_handle
 );
 
 
@@ -46,7 +46,7 @@ InitialiseRenderingDependencies(
 [[nodiscard]]
 HRESULT
 InitialiseRenderingAssets(
-	void
+	HWND window_handle
 );
 
 #endif // !IRTRACKER_DX12LIB_H

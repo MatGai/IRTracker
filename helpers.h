@@ -10,7 +10,6 @@ template<typename T, size_t C>
 class CircularQueue
 {
 	static_assert(C > 0);
-	static_assert(C <= std::numeric_limits<size_t>::max() / sizeof(T));
 
 	std::array<T, C> buffer{};
 
