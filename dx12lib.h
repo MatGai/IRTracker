@@ -26,7 +26,16 @@ CreateRenderWindow(
 	_In_ const wchar_t* window_name,
 	_In_ uint32_t	    window_width,
 	_In_ uint32_t       window_height,
-	_In_opt_ bool		vsycn = false
+	_In_opt_ bool		vsync = false
+);
+
+[[nodiscard]]
+HRESULT
+ResizeRenderWindow(
+	_In_ HWND	  window_handle,
+	_In_ uint32_t window_width,
+	_In_ uint32_t window_height,
+	_In_opt_ bool fullscreen = false
 );
 
 /*

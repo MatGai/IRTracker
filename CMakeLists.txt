@@ -6,7 +6,7 @@ set( CMAKE_CXX_STANDARD 20 )
 set( CMAKE_CXX_STANDARD_REQUIRED ON )
 
 # Add source to this project's executable.
-add_executable ( IRTracker "entry.cpp"  "win.h" "dx12lib.h" "dx12lib.cpp"   "helpers.h")
+add_executable ( IRTracker "entry.cpp"  "win.h" "dx12lib.h" "dx12lib.cpp"   "helpers.h" "window.h" "window.cpp")
 
 # dissables exceptions handling with /Ehs-c- and makes compiler very padentic!
 target_compile_options( IRTracker PRIVATE /W4 /WX /EHs-c- )

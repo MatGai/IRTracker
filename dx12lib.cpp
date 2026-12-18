@@ -1,4 +1,5 @@
 #include "dx12lib.h"
+#include "window.h"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 //
 namespace
 {
+	using namespace dx12::lib::internal;
 	using namespace Microsoft::WRL;
 
 #define RETURN_IF_FAILED( result )  \
@@ -53,28 +55,6 @@ namespace
 
 	};
 
-	struct IrWindow
-	{
-		// window stuff
-		uint32_t viewport_width;
-		uint32_t viewport_height;
-		RECT     window_bounds;
-		HWND     handle;
-
-		const wchar_t name[MAX_PATH];
-
-		bool vsync             = true;  // wether present should wait for next verticle refresh  
-		bool tearing_supported = false; // for g-sync
-		bool fullscreen        = false;
-
-		ComPtr<IDXGISwapChain4>		  swap_chain;						 // presentes rendered frame to window
-		ComPtr<ID3D12Resource>		  backbuffers[BACK_BUFFER_COUNT];	 // tracks backbuffer resource states like textures
-		ComPtr<ID3D12DescriptorHeap>  rtv_descriptor_heap;				 // where rtv textures are stored ( rtv used to clear back buffer of render and render geometry )
-		uint32_t					  rtv_descriptor_size;				 // size of descriptor depends on manufacturor ( AMD, Intel, NVidea ) so needs to be offset in correct context
-		uint32_t					  current_back_buffer_index;		 // stores index of current back buffer ?simple?
-
-	};
-
 	struct IrApp
 	{
 		HINSTANCE instance;
@@ -86,51 +66,6 @@ namespace
 
 	Render	g_render { };
 	IrApp	g_app	{ };
-
-	LRESULT
-	CALLBACK
-	WndProc(
-		HWND handle,
-		UINT message, // https://learn.microsoft.com/en-us/windows/win32/winmsg/about-messages-and-message-queues#system-defined-messages
-		WPARAM wparamter,
-		LPARAM lparamter
-	) noexcept
-	{
-		//
-		// TODO: better manage window not being initialised, currently relying on WM_NCCREATE to always work
-		//
-		IrWindow* window = reinterpret_cast<IrWindow*>( GetWindowLongPtrW( handle, GWLP_USERDATA ) );
-		switch (message)
-		{
-			case WM_NCCREATE: 
-			{ // message first sent on window creation, lparam holds CREATESTRUCTW, which holds our window ptr...
-				CREATESTRUCTW* create = reinterpret_cast<CREATESTRUCTW*>(lparamter);
-			    window = static_cast<IrWindow*>(create->lpCreateParams);
-				window->handle = handle;
-
-				SetWindowLongPtrW(handle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
-
-				return 1;
-			}
-			case WM_SIZE: 
-			{
-				window->viewport_width = LOWORD(lparamter);
-				window->viewport_height = HIWORD(lparamter);
-				return 0;
-			}
-			case WM_DESTROY:
-			{
-				PostQuitMessage(0);
-				break;
-			}
-			default:
-			{
-				return DefWindowProc(handle, message, wparamter, lparamter);
-			}
-		}
-
-		return DefWindowProc(handle, message, wparamter, lparamter);
-	}
 
 	void 
 	GetHardwareAdapter(
@@ -216,20 +151,7 @@ namespace
 		);
 	}
 
-	[[nodiscard]]
-	IrWindow* GetUnallocatedWindow(
-		void
-	) noexcept
-	{
-		for( std::optional<IrWindow>& window : g_app.windows )
-		{
-			if( !window.has_value( ) )
-			{
-				return &window.emplace();
-			}
-		}
-		return nullptr;
-	}
+
 }
 
 
@@ -239,117 +161,10 @@ CreateRenderWindow(
 	_In_ const wchar_t* window_name,
 	_In_ uint32_t	    window_width,
 	_In_ uint32_t       window_height,
-	_In_opt_ bool		vsycn = false
+	_In_opt_ bool		vsync = false
 )
 {
-	if ( !g_app.windows.front().has_value() )
-	{
-		//typedef struct tagWNDCLASSEXW {
-		//	UINT        cbSize;
-		//	UINT        style;
-		//	WNDPROC     lpfnWndProc;
-		//	INT         cbClsExtra;
-		//	INT         cbWndExtra;
-		//	HINSTANCE   hInstance;
-		//	HICON       hIcon;
-		//	HCURSOR     hCursor;
-		//	HBRUSH      hbrBackground;
-		//	LPCWSTR     lpszMenuName;
-		//	LPCWSTR     lpszClassName;
-		//	HICON       hIconSm;
-		//} WNDCLASSEXW, * PWNDCLASSEXW;
-
-		WNDCLASSEXW window_class{};
-
-		window_class.cbSize = sizeof(WNDCLASSEXW);
-		window_class.style = CS_HREDRAW | CS_VREDRAW;						// redraw on height/width change https://learn.microsoft.com/en-us/windows/win32/winmsg/window-class-styles
-		window_class.lpfnWndProc = &WndProc;								// pointer to windows procedure for messages 
-		window_class.cbClsExtra = 0;
-		window_class.cbWndExtra = 0;
-		window_class.hInstance = g_app.instance;
-		window_class.hIcon = LoadIcon(g_app.instance, NULL);;				// must have valid icon resource
-		window_class.hCursor = LoadCursor(NULL, IDC_ARROW);					// load default pointer
-		window_class.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);   // background brush colour
-		window_class.lpszMenuName = nullptr;                                // class menus ? ? 
-		window_class.lpszClassName = WINDOW_CLASS_NAME;                     // name of the window
-		window_class.hIconSm = LoadIcon(g_app.instance, NULL);				// same issue as hIcon, this is for icon name
-
-		RegisterClassExW(&window_class);
-	}
-
-	IrWindow* window = GetUnallocatedWindow();
-	if ( window == nullptr )
-	{
-		SetLastError(ERROR_NO_SYSTEM_RESOURCES);
-		return nullptr;
-	}
-
-	if ( !window_name || wcsnlen_s(window_name, MAX_PATH) == MAX_PATH )
-	{
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return nullptr;
-	}
-
-	// gets height and width of display monitor
-	int32_t screen_width  = GetSystemMetrics(SM_CXSCREEN);
-	int32_t screen_height = GetSystemMetrics(SM_CYSCREEN);
-
-	int32_t calculated_width  = std::min<int32_t>(screen_width, window_width);
-	int32_t calculated_height = std::min<int32_t>(screen_height, window_height);
-
-	RECT window_bounds = {
-		0,
-		0,
-		static_cast<LONG>(window_width),
-		static_cast<LONG>(window_height),
-	};
-
-	// tells windows window can be minimised, maximised has thic-thrame
-	if (
-		!AdjustWindowRectExForDpi(
-			&window_bounds,
-			WS_OVERLAPPEDWINDOW,
-			FALSE,
-			0,
-			GetDpiForSystem()
-		)
-		)
-	{
-		return nullptr;
-	}
-
-	window_width = window_bounds.right - window_bounds.left;
-	window_height = window_bounds.bottom - window_bounds.top;
-
-	int32_t windowx = std::max<int32_t>(0, (screen_width - window_width) / 2);
-	int32_t windowy = std::max<int32_t>(0, (screen_height - window_height) / 2);
-
-	//HWND WINAPI CreateWindowExW(
-	HWND hwnd = CreateWindowExW(
-		NULL,				  //	_In_ DWORD dwExStyle,	
-		WINDOW_CLASS_NAME,	  //	_In_opt_ LPCWSTR lpClassName,
-		window_name,		  //	_In_opt_ LPCWSTR lpWindowName,
-		WS_OVERLAPPEDWINDOW,  //	_In_ DWORD dwStyle,
-		windowx,			  //	_In_ INT X,
-		windowy,			  //	_In_ INT Y,
-		window_width,		  //	_In_ INT nWidth,
-		window_height,		  //	_In_ INT nHeight,
-		NULL,				  //	_In_opt_ HWND hWndParent,
-		NULL,				  //	_In_opt_ HMENU hMenu,
-		g_app.instance,		  //	_In_opt_ HINSTANCE hInstance,
-		NULL				  //	_In_opt_ LPVOID lpParam
-	);
-	// );
-
-	RECT client{};
-	if (GetClientRect(hwnd, &client))
-	{
-		window->viewport_width  = static_cast<uint32_t>(client.right - client.left);
-		window->viewport_height = static_cast<uint32_t>(client.bottom - client.top);
-		window->window_bounds   = client;
-	}
-
-	return hwnd;
+	
 }
 
 [[nodiscard]]
